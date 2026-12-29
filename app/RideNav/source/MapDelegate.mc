@@ -22,30 +22,54 @@ class MapDelegate extends WatchUi.BehaviorDelegate {
     var _dragLastX as Number = 0;
     var _dragLastY as Number = 0;
     var _dragging as Boolean = false;
+    var _enterDown as Boolean = false;
     var _enterDownMs as Number = 0;
     var _enterLongFired as Boolean = false;
     var _enterHandledPress as Boolean = false;
-    var _holdTimer as Timer.Timer? = null;
+    var _holdTimer as Timer.Timer;
 
     function initialize(state as RideState, cache as TileCache, net as NetClient) {
         BehaviorDelegate.initialize();
         _state = state;
         _cache = cache;
         _net = net;
+        _holdTimer = new Timer.Timer();
+    }
+
+    function _isStartKey(key as WatchUi.Key) as Boolean {
+        if (key == WatchUi.KEY_ENTER) { return true; }
+        if ((WatchUi has :KEY_START) && key == WatchUi.KEY_START) { return true; }
+        return false;
     }
 
     function _stopHoldTimer() as Void {
-        if (_holdTimer != null) {
-            (_holdTimer as Timer.Timer).stop();
-            _holdTimer = null;
+        try {
+            _holdTimer.stop();
+        } catch (ex) {
+        }
+    }
+
+    function _resetEnterState() as Void {
+        _stopHoldTimer();
+        _enterDown = false;
+        _enterLongFired = false;
+        _enterHandledPress = false;
+    }
+
+    function _clearStaleEnterState() as Void {
+        if (_enterDown || _enterLongFired || _enterHandledPress) {
+            var age = System.getTimer() - _enterDownMs;
+            if (age < 0 || age > 3500) {
+                _resetEnterState();
+            }
         }
     }
 
     function onStartHoldTimeout() as Void {
         _stopHoldTimer();
-        if (_enterDownMs > 0 && !_enterLongFired) {
+        if (_enterDown && !_enterLongFired) {
+            _enterDown = false;
             _enterLongFired = true;
-            _enterDownMs = 0;
             _state.toggleRecording();
             WatchUi.requestUpdate();
         }
@@ -59,9 +83,15 @@ class MapDelegate extends WatchUi.BehaviorDelegate {
         }
     }
 
-    // Return false so KEY_ENTER flows to onKeyPressed/onKeyReleased/onKey instead of firing Menu on long-press!
+    // If onKeyPressed is actively tracking a START hold, defer to onKeyReleased/holdTimer;
+    // otherwise act as a fail-safe so short-press START can never go dead on any firmware!
     function onSelect() as Boolean {
-        return false;
+        _clearStaleEnterState();
+        if (_enterDown || _enterLongFired || _enterHandledPress) {
+            return false;
+        }
+        _openMenu();
+        return true;
     }
 
     function onMenu() as Boolean {
@@ -114,15 +144,15 @@ class MapDelegate extends WatchUi.BehaviorDelegate {
     }
 
     /**
-     * Intercept KEY_ENTER in onKey() so BehaviorDelegate never fires onSelect() before we measure hold duration:
-     * - Short-press START (< 650ms): open streamlined Menu
-     * - Long-press START (>= 650ms): manually Start / Pause workout timer!
+     * Handle START (KEY_ENTER / KEY_START) cleanly across signed 32-bit System.getTimer() wraparound:
+     * - Short-press START (< 650ms): open streamlined Menu on release
+     * - Long-press START (>= 650ms): toggle workout timer immediately at 650ms with haptic feedback!
      * NEVER intercept DOWN-hold (reserved for FR265 native Bluetooth music controller!).
      */
     function onKey(keyEvent as WatchUi.KeyEvent) as Boolean {
-        if (keyEvent.getKey() == WatchUi.KEY_ENTER) {
-            if (_enterHandledPress) {
-                _enterHandledPress = false;
+        if (_isStartKey(keyEvent.getKey())) {
+            _clearStaleEnterState();
+            if (_enterDown || _enterLongFired || _enterHandledPress) {
                 return true;
             }
             _openMenu();
@@ -132,29 +162,35 @@ class MapDelegate extends WatchUi.BehaviorDelegate {
     }
 
     function onKeyPressed(keyEvent as WatchUi.KeyEvent) as Boolean {
-        if (keyEvent.getKey() == WatchUi.KEY_ENTER) {
+        if (_isStartKey(keyEvent.getKey())) {
+            _enterDown = true;
             _enterDownMs = System.getTimer();
             _enterLongFired = false;
             _enterHandledPress = true;
             _stopHoldTimer();
-            _holdTimer = new Timer.Timer();
-            (_holdTimer as Timer.Timer).start(method(:onStartHoldTimeout), 650, false);
+            try {
+                _holdTimer.start(method(:onStartHoldTimeout), 650, false);
+            } catch (ex) {
+            }
             return true;
         }
         return false;
     }
 
     function onKeyReleased(keyEvent as WatchUi.KeyEvent) as Boolean {
-        if (keyEvent.getKey() == WatchUi.KEY_ENTER) {
+        if (_isStartKey(keyEvent.getKey())) {
             _stopHoldTimer();
-            if (_enterLongFired) {
-                _enterLongFired = false;
-                _enterDownMs = 0;
+            var wasLong = _enterLongFired;
+            var wasDown = _enterDown;
+            var downMs = _enterDownMs;
+            _enterDown = false;
+            _enterLongFired = false;
+            _enterHandledPress = false;
+            if (wasLong) {
                 return true;
             }
-            if (_enterDownMs > 0) {
-                var held = System.getTimer() - _enterDownMs;
-                _enterDownMs = 0;
+            if (wasDown) {
+                var held = System.getTimer() - downMs;
                 if (held >= 650) {
                     _state.toggleRecording();
                     WatchUi.requestUpdate();
@@ -163,6 +199,7 @@ class MapDelegate extends WatchUi.BehaviorDelegate {
                 }
                 return true;
             }
+            return true;
         }
         return false;
     }
