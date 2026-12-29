@@ -1,0 +1,12 @@
+# Garmin Connect IQ build outputs
+**/bin/
+*.prg
+*.prg.debug.xml
+*.iq
+
+# Local backend dev data & caches
+backend/**/.local-waypoints.json
+node_modules/
+.wrangler/
+.DS_Store
+Thumbs.db
